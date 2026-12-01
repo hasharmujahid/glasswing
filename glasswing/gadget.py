@@ -82,10 +82,11 @@ def inject_gadget(
         lib = lief.parse(libflutter_path)
         if lib is None:
             raise RuntimeError("LIEF could not parse libflutter.so")
-        prev_needed = [e.name for e in lib.dynamic_entries if e.tag == lief.ELF.DYNAMIC_TAGS.NEEDED]
-        if GADGET_LIBRARY not in prev_needed:
+        # has_library/write are stable across lief 0.13 → 1.x (DYNAMIC_TAGS and
+        # Binary.save do not exist in current lief)
+        if not lib.has_library(GADGET_LIBRARY):
             lib.add_library(GADGET_LIBRARY)
-            lib.save(libflutter_path)  # this may reorganize sections; acceptable here
+            lib.write(libflutter_path)  # this may reorganize sections; acceptable here
             with open(libflutter_path, "rb") as fh:
                 libflutter_bytes = fh.read()
 
