@@ -10,8 +10,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: pip install ruff
@@ -20,8 +20,8 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: pip install -e ".[dev]"
@@ -29,20 +29,23 @@ jobs:
 
   engine-matrix:
     # Validates the struct locator + patch roundtrip against current Flutter
-    # engine release binaries (arm64 + x86_64). Runs on every PR and weekly.
+    # engine release binaries (arm64, x86_64, armeabi-v7a). Runs on every PR
+    # and weekly.
     runs-on: ubuntu-latest
     strategy:
+      # one ABI breaking must not hide the others' results
+      fail-fast: false
       matrix:
-        arch: [arm64-v8a, x86_64]
-        target: [android-arm64-release, android-x64-release]
-        exclude:
+        include:
           - arch: arm64-v8a
-            target: android-x64-release
-          - arch: x86_64
             target: android-arm64-release
+          - arch: x86_64
+            target: android-x64-release
+          - arch: armeabi-v7a
+            target: android-arm-release
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: pip install -e .
