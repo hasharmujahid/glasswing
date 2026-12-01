@@ -76,27 +76,109 @@ class VerifyChainHit:
 # ---------------------------------------------------------------------------
 
 
+# Android packed relocation sections (lld --pack-dyn-relocs=android, "APS2").
+# pyelftools doesn't know these types and reports the raw sh_type integer.
+# Flutter 3.50+ engines ship .rela.dyn in this format.
+_ANDROID_PACKED = {
+    0x60000001: False, "SHT_ANDROID_REL": False,   # value: is_rela
+    0x60000002: True, "SHT_ANDROID_RELA": True,
+}
+
+# APS2 group flags (bionic linker/linker_reloc_iterators.h)
+_APS2_GROUPED_BY_INFO = 1
+_APS2_GROUPED_BY_OFFSET_DELTA = 2
+_APS2_GROUPED_BY_ADDEND = 4
+_APS2_GROUP_HAS_ADDEND = 8
+
+
+def _sleb128_stream(buf: bytes, pos: int):
+    """Yield consecutive SLEB128-encoded integers from buf[pos:]."""
+    n = len(buf)
+    while pos < n:
+        result = shift = 0
+        while True:
+            b = buf[pos]
+            pos += 1
+            result |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                break
+        if b & 0x40:
+            result -= 1 << shift
+        yield result
+
+
+def _iter_android_packed(blob: bytes, is_rela: bool):
+    """Yield (r_offset, r_info, r_addend) from an Android APS2 packed table.
+
+    Mirrors bionic's packed_reloc_iterator: a SLEB128 stream of
+    [count, initial_offset, groups...], each group being
+    [size, flags, (offset_delta), (info), (addend), per-reloc fields...].
+    Offsets and addends are delta-encoded. r_addend is 0 for REL tables."""
+    if blob[:4] != b"APS2":
+        raise ValueError("not an APS2 packed relocation table")
+    nums = _sleb128_stream(blob, 4)
+    count = next(nums)
+    offset = next(nums)
+    info = addend = 0
+    done = 0
+    while done < count:
+        size = next(nums)
+        flags = next(nums)
+        by_delta = flags & _APS2_GROUPED_BY_OFFSET_DELTA
+        by_info = flags & _APS2_GROUPED_BY_INFO
+        by_addend = flags & _APS2_GROUPED_BY_ADDEND
+        has_addend = is_rela and flags & _APS2_GROUP_HAS_ADDEND
+        delta = next(nums) if by_delta else 0
+        if by_info:
+            info = next(nums)
+        if has_addend and by_addend:
+            addend += next(nums)
+        elif not has_addend:
+            addend = 0
+        for _ in range(size):
+            offset += delta if by_delta else next(nums)
+            if not by_info:
+                info = next(nums)
+            if has_addend and not by_addend:
+                addend += next(nums)
+            yield offset, info, addend
+        done += size
+
+
+def _iter_dyn_relocs(elf: ELFFile):
+    """Yield (r_offset, r_type, r_addend or None) across REL/RELA sections,
+    including Android APS2-packed ones. r_addend is None for REL (implicit)."""
+    is64 = elf.elfclass == 64
+    addr_mask = (1 << elf.elfclass) - 1
+    for sec in elf.iter_sections():
+        st = sec.header["sh_type"]
+        if st in ("SHT_RELA", "SHT_REL"):
+            is_rela = st == "SHT_RELA"
+            for r in sec.iter_relocations():
+                yield r["r_offset"], r["r_info_type"], (r["r_addend"] if is_rela else None)
+        elif st in _ANDROID_PACKED:
+            is_rela = _ANDROID_PACKED[st]
+            for off, info, addend in _iter_android_packed(sec.data(), is_rela):
+                info &= addr_mask
+                r_type = info & 0xFFFFFFFF if is64 else info & 0xFF
+                yield off & addr_mask, r_type, ((addend & addr_mask) if is_rela else None)
+
+
 def _iter_rela_relative(data: bytes, arch: str) -> dict[int, int]:
     """slot VA -> addend VA for RELATIVE-type dynamic relocations."""
     meta = _ARCH[arch]
     elf = ELFFile(io.BytesIO(data))
     out: dict[int, int] = {}
-    for sec in elf.iter_sections():
-        st = sec.header["sh_type"]
-        if st not in ("SHT_RELA", "SHT_REL"):
+    for slot, r_type, addend in _iter_dyn_relocs(elf):
+        if r_type != meta["rel"]:
             continue
-        is_rela = st == "SHT_RELA"
-        for r in sec.iter_relocations():
-            if r["r_info_type"] != meta["rel"]:
+        if addend is None:
+            off = _va_to_off(elf, slot)
+            if off is None:
                 continue
-            slot = r["r_offset"]
-            addend = r["r_addend"] if is_rela else None
-            if addend is None:
-                off = _va_to_off(elf, slot)
-                if off is None:
-                    continue
-                addend = int.from_bytes(data[off:off + 4], "little")
-            out[slot] = addend
+            addend = int.from_bytes(data[off:off + 4], "little")
+        out[slot] = addend
     return out
 
 

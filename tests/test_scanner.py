@@ -236,5 +236,64 @@ def test_extract_dart_version():
     assert scanner.extract_dart_version(b"nothing here") is None
 
 
+# --- Android packed relocations (APS2), used by Flutter 3.50+ engines ---
+
+
+def _sleb(v: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if (v == 0 and not b & 0x40) or (v == -1 and b & 0x40):
+            out.append(b)
+            return bytes(out)
+        out.append(b | 0x80)
+
+
+def _aps2(*nums: int) -> bytes:
+    return b"APS2" + b"".join(_sleb(n) for n in nums)
+
+
+def test_android_packed_rela_decoding():
+    from glasswing.locate import _iter_android_packed
+
+    rel, jump = 1027, 1026  # R_AARCH64_RELATIVE, R_AARCH64_JUMP_SLOT
+    blob = _aps2(
+        6, 0x1000,                          # count, initial r_offset
+        # group: by_info|by_offset_delta|has_addend, per-reloc addend deltas
+        3, 1 | 2 | 8, 8, rel, 0x5000, 0x10, -0x8,
+        # group: by_info|by_addend|has_addend, per-reloc offset deltas
+        2, 1 | 4 | 8, jump, -0x5008, 0x100, 0x8,
+        # group: nothing grouped, no addend -> addend resets to 0
+        1, 0, 0x10, rel,
+    )
+    assert list(_iter_android_packed(blob, is_rela=True)) == [
+        (0x1008, rel, 0x5000),
+        (0x1010, rel, 0x5010),
+        (0x1018, rel, 0x5008),
+        (0x1118, jump, 0),
+        (0x1120, jump, 0),
+        (0x1130, rel, 0),
+    ]
+
+
+def test_android_packed_rel_decoding_ignores_addends():
+    from glasswing.locate import _iter_android_packed
+
+    # REL tables carry no addends even if the has_addend flag is set
+    blob = _aps2(2, 0x2000, 2, 1 | 2 | 8, 4, 23)  # R_ARM_RELATIVE
+    assert list(_iter_android_packed(blob, is_rela=False)) == [
+        (0x2004, 23, 0),
+        (0x2008, 23, 0),
+    ]
+
+
+def test_android_packed_rejects_bad_magic():
+    from glasswing.locate import _iter_android_packed
+
+    with pytest.raises(ValueError):
+        list(_iter_android_packed(b"APS1\x00\x00", is_rela=True))
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
