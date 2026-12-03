@@ -21,7 +21,7 @@ from rich.console import Console
 
 from . import locate
 from .detectors import scan_path
-from .scanner import SignatureEntry
+from .scanner import SignatureEntry, extract_dart_version
 
 
 def _wildcard_bytes(data: bytes, off: int, length: int, arch: str) -> str:
@@ -122,6 +122,11 @@ def generate_signature(
             console.print(f"[red]{abi}: struct-locator failed — no signature possible[/red]")
             continue
         stub_entry_off = hit.entry_vaddr  # VA
+        if abi == "armeabi-v7a":
+            # vtable pointers to Thumb code carry the LSB; the instruction
+            # starts at the even address (an odd pattern start would make the
+            # signature fallback patch mid-instruction)
+            stub_entry_off &= ~1
         # map VA→file offset via PT_LOAD
         elf = ELFFile(io.BytesIO(blob))
         entry_off = _va_to_file_off(elf, stub_entry_off)
@@ -135,6 +140,7 @@ def generate_signature(
             pattern=pattern,
             offset=entry_off,
             source=f"gen-sig (entry=0x{stub_entry_off:x}, by={hit.validated_by})",
+            dart=extract_dart_version(blob),
         ))
         console.print(f"[green]{abi}[/green]: entry=0x{entry_off:x}")
         console.print(f"  pattern: {pattern}")

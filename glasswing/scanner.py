@@ -104,20 +104,21 @@ def match_pattern(data: bytes, pattern: str, max_matches: int = 64) -> list[int]
 
 @dataclass
 class SignatureEntry:
-    version: str                  # Dart version string, e.g. "3.24.0"
+    version: str                  # Flutter release label, e.g. "3.50.x" (the DB key)
     arch: str
     pattern: str
     offset: Optional[int] = None  # file offset within libflutter.so (informational)
     source: Optional[str] = None
+    dart: Optional[str] = None    # Dart SDK version(s) of that engine, e.g. "3.14.x";
+                                  # this is what extract_dart_version detects
 
     def dump(self) -> dict:
-        return {
-            "version": self.version,
-            "arch": self.arch,
-            "pattern": self.pattern,
-            "offset": self.offset,
-            "source": self.source,
-        }
+        out: dict = {"version": self.version}
+        if self.dart:
+            out["dart"] = self.dart
+        out.update(arch=self.arch, pattern=self.pattern,
+                   offset=self.offset, source=self.source)
+        return out
 
 
 def load_signatures(path: str) -> dict[str, dict[str, SignatureEntry]]:
@@ -134,6 +135,7 @@ def load_signatures(path: str) -> dict[str, dict[str, SignatureEntry]]:
             pattern=item["pattern"],
             offset=item.get("offset"),
             source=item.get("source"),
+            dart=str(item["dart"]) if item.get("dart") is not None else None,
         )
         entries.setdefault(entry.arch, {})[entry.version] = entry
     return entries
@@ -163,16 +165,40 @@ def merge_signature_list(
 # Version extraction
 # ---------------------------------------------------------------------------
 
-_DART_VERSION_RE = re.compile(rb"Dart VM version: ([0-9][0-9a-zA-Z.+\-_ ]{3,64})")
+# Engines embed Dart_VersionString() as e.g.
+#   3.14.0 (stable) (Wed Nov 4 16:28:39 2026 -0800) on "android_arm64"
+# The "Dart VM version: " prefix is only added at runtime, so it is optional.
+_DART_VERSION_RE = re.compile(
+    rb"(?:Dart VM version: )?(?<![0-9.])([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)"
+    rb" \((?:stable|beta|dev|main)\)(?: \([^()\x00]{1,64}\) on \"[a-z]+_[a-z0-9_]+\")?"
+)
+_SEMVER_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 
 def extract_dart_version(data: bytes) -> Optional[str]:
-    """Best-effort 'Dart VM version: ...' string from the libflutter.so blob."""
+    """Best-effort Dart SDK version (e.g. "3.14.0") from the libflutter.so blob."""
     m = _DART_VERSION_RE.search(data)
+    return m.group(1).decode("ascii", "replace") if m else None
+
+
+def _version_key_matches(requested: str, key: Optional[str]) -> bool:
+    """Exact label match, "3.14.x"-style minor wildcard, or semver equality."""
+    if not key:
+        return False
+    if requested == key:
+        return True
+    m = _SEMVER_RE.match(requested.strip())
     if not m:
-        return None
-    text = m.group(1).decode("ascii", "replace").strip()
-    return text or None
+        return False
+    req = m.group(0)
+    return req.startswith(key[:-1]) if key.endswith(".x") else req == key
+
+
+def signature_matches_version(entry: SignatureEntry, requested: str) -> bool:
+    """Does `requested` select this entry? Accepts the detected Dart version
+    (matched against `dart`) or a Flutter label like "3.50.x" (against `version`)."""
+    return (_version_key_matches(requested, entry.dart)
+            or _version_key_matches(requested, entry.version))
 
 
 # ---------------------------------------------------------------------------
@@ -188,19 +214,14 @@ def find_by_signature(
 ) -> tuple[Optional[int], Optional[str]]:
     """Locate the verify-cert-chain entry via a known signature.
 
+    With a version, only entries for that engine are tried (strict: another
+    engine's pattern is never applied); without one, all entries are tried.
+
     Returns (file_offset, matched_version) or (None, None)."""
-    candidates = signatures.get(arch, {})
-    if not candidates:
-        return None, None
-    search_order: list[SignatureEntry] = []
-    if version and version in candidates:
-        search_order.append(candidates[version])
-        search_order.extend(e for v, e in candidates.items() if v != version)
-    else:
-        search_order = list(candidates.values())
+    search_order = list(signatures.get(arch, {}).values())
+    if version:
+        search_order = [e for e in search_order if signature_matches_version(e, version)]
     for sig in search_order:
-        if version and sig.version != version:
-            continue
         matches = match_pattern(data, sig.pattern)
         if matches:
             if sig.offset is not None and sig.offset in matches:
