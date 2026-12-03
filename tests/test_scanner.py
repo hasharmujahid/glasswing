@@ -236,6 +236,72 @@ def test_extract_dart_version():
     assert scanner.extract_dart_version(b"nothing here") is None
 
 
+def test_extract_dart_version_engine_format():
+    # how engines actually embed it: no "Dart VM version:" prefix
+    blob = (b"\x00\x013.14.0 (stable) (Wed Nov 4 16:28:39 2026 -0800) "
+            b"on \"android_arm64\"\x00")
+    assert scanner.extract_dart_version(blob) == "3.14.0"
+    assert scanner.extract_dart_version(b"\x0013.14.0 not a version\x00") is None
+
+
+def test_find_by_signature_selects_by_dart_or_flutter_version():
+    e47 = scanner.SignatureEntry(version="3.47.x", dart="3.13.x", arch="x86_64",
+                                 pattern="AB CD EF 01")
+    e50 = scanner.SignatureEntry(version="3.50.x", dart="3.14.x", arch="x86_64",
+                                 pattern="AB CD EF 02")
+    db_dict = {"x86_64": {"3.47.x": e47, "3.50.x": e50}}
+    data = b"\x00\xAB\xCD\xEF\x01\x00\xAB\xCD\xEF\x02"
+
+    assert scanner.find_by_signature(data, "x86_64", "3.14.0", db_dict) == (0x06, "3.50.x")
+    assert scanner.find_by_signature(data, "x86_64", "3.13.7", db_dict) == (0x01, "3.47.x")
+    assert scanner.find_by_signature(data, "x86_64", "3.50.1", db_dict) == (0x06, "3.50.x")
+    # unknown engine → strict, never another engine's pattern
+    assert scanner.find_by_signature(data, "x86_64", "3.15.0", db_dict) == (None, None)
+
+
+def test_signature_yaml_roundtrip_keeps_dart(tmp_path):
+    entry = scanner.SignatureEntry(version="3.50.x", dart="3.14.x", arch="x86_64",
+                                   pattern="55 41 57", offset=0x10, source="test")
+    path = tmp_path / "sigs.yaml"
+    scanner.dump_signatures([entry], str(path))
+    assert scanner.load_signatures(str(path))["x86_64"]["3.50.x"].dart == "3.14.x"
+
+
+def test_shipped_signature_db_is_consistent():
+    db_path = os.path.join(os.path.dirname(scanner.__file__), "db", "signatures.yaml")
+    entries = [e for per_arch in scanner.load_signatures(db_path).values()
+               for e in per_arch.values()]
+    assert entries
+    for e in entries:
+        assert e.dart, f"{e.arch} {e.version}: missing dart version"
+        align = {"arm64-v8a": 4, "armeabi-v7a": 2}.get(e.arch, 1)
+        assert e.offset % align == 0, f"{e.arch} {e.version}: misaligned entry offset"
+
+
+_PACIASP = (0xD503233F).to_bytes(4, "little")
+_BTI_C = (0xD503245F).to_bytes(4, "little")
+_SUB_SP = bytes.fromhex("ffc301d1")
+
+
+def test_signature_entry_steps_back_over_arm64_pac_and_bti():
+    from glasswing.so_patch import _signature_entry
+
+    data = b"\x00" * 4 + _BTI_C + _PACIASP + _SUB_SP
+    # a pattern that matched after the hints → entry is the first hint
+    assert _signature_entry(data, "arm64-v8a", 12) == 4
+    assert _signature_entry(data, "arm64-v8a", 4) == 4      # already at entry
+    assert _signature_entry(data, "x86_64", 12) == 12        # arm64-only rule
+
+
+def test_signature_entry_refuses_misaligned_hits():
+    from glasswing.so_patch import LocateFailed, _signature_entry
+
+    with pytest.raises(LocateFailed):
+        _signature_entry(b"\x00" * 16, "armeabi-v7a", 5)    # mid Thumb insn
+    with pytest.raises(LocateFailed):
+        _signature_entry(b"\x00" * 16, "arm64-v8a", 6)
+
+
 # --- Android packed relocations (APS2), used by Flutter 3.50+ engines ---
 
 
