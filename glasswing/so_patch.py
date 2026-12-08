@@ -75,6 +75,31 @@ def _file_off_to_va(elf: ELFFile, off: int) -> Optional[int]:
     return None
 
 
+# AArch64 hints a function entry may start with: PACIASP, PACIBSP, BTI c, BTI jc
+_A64_ENTRY_HINTS = frozenset({0xD503233F, 0xD503237F, 0xD503245F, 0xD50324DF})
+_INSN_ALIGN = {"arm64-v8a": 4, "armeabi-v7a": 2}
+
+
+def _signature_entry(data: bytes, arch: str, off: int) -> int:
+    """Turn a signature hit into the true function entry, or refuse it.
+
+    arm64: a pattern may match just after a leading PACIASP/BTI (e.g. a 3.47
+    pattern on a branch-protected 3.50 engine). Patching there would keep
+    PACIASP: LR gets signed, the stub's plain RET jumps to a PAC-tagged
+    address and the app crashes on PAC-capable devices. So step back over
+    such hints and let the stub replace them.
+    Misaligned hits can't be an instruction start and are refused."""
+    align = _INSN_ALIGN.get(arch, 1)
+    if off % align:
+        raise LocateFailed(
+            f"signature matched at misaligned offset 0x{off:x} for {arch} — not an "
+            f"instruction start; regenerate the signature with `glasswing gen-sig`")
+    if arch == "arm64-v8a":
+        while off >= 4 and int.from_bytes(data[off - 4:off], "little") in _A64_ENTRY_HINTS:
+            off -= 4
+    return off
+
+
 def _resolve_entry(
     data: bytes,
     arch: str,
@@ -121,6 +146,7 @@ def _resolve_entry(
             f"`glasswing gen-sig` against this release and contribute the "
             f"signature"
         )
+    sig_off = _signature_entry(data, arch, sig_off)
     va = _file_off_to_va(elf, sig_off)
     return ("signature", va if va is not None else sig_off, sig_off,
             f"signature matched engine {matched}")

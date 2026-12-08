@@ -189,7 +189,7 @@ def inspect(
 
 def _support_status(version: Optional[str]) -> str:
     if version:
-        return f"[green]struct-locator works across versions (Flutter ~{version})[/green]"
+        return f"[green]struct-locator works across versions (engine Dart {version})[/green]"
     return "[green]struct-locator works across engine versions[/green]"
 
 
@@ -203,7 +203,9 @@ def patch(
     out: str = typer.Option("patched.apk", "--out", "-o", help="Output APK path"),
     arch: Optional[str] = typer.Option(None, "--arch", help="ABI to patch (default: preferred)"),
     version: Optional[str] = typer.Option(
-        None, "--version", help="Override the detected engine (Dart) version"),
+        None, "--version",
+        help="Override the detected engine version: Dart (e.g. 3.14.0) or "
+             "Flutter signature label (e.g. 3.50.x)"),
     db: Optional[str] = typer.Option(None, "--db", help="Signature DB override (YAML)"),
     gadget: bool = typer.Option(
         False, "--gadget", help="Also embed frida-gadget for runtime instrumentation without root"),
@@ -428,7 +430,8 @@ def gen_sig(
     path: str = typer.Argument(..., help="libflutter.so (or APK) from an unknown engine release"),
     out: str = typer.Option("signature.yaml", "--out", "-o", help="Where to write the YAML entry"),
     arch: Optional[str] = typer.Option(None, "--arch", help="ABI override"),
-    version: Optional[str] = typer.Option(None, "--version", help="Version label override"),
+    version: Optional[str] = typer.Option(
+        None, "--version", help="Flutter release label for the entry (e.g. 3.50.x)"),
     androguard_logs: bool = typer.Option(
         False, "--androguard-logs",
         help="Show androguard's internal DEBUG logs (default: suppressed)"),
