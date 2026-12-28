@@ -2,8 +2,8 @@
 
 Strategy priority:
 1. **Struct locator** (locate.py) — version-independent; validated on-device.
-2. **Byte signatures** (scanner.py, db/signatures.yaml) — fast path when a
-   signature for the exact engine exists.
+2. **Byte signatures** (scanner.py, db/signatures.yaml) — fallback for engines
+   the locator can't handle.
 
 The patch overwrites the function entry with a `return true` stub — the binary
 equivalent of reFlutter's engine-rebuild change to ssl_x509.cc.
@@ -15,6 +15,7 @@ import io
 from dataclasses import dataclass
 from typing import Optional
 
+from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile
 
 from . import locate, scanner
@@ -100,7 +101,7 @@ def _signature_entry(data: bytes, arch: str, off: int) -> int:
     return off
 
 
-def _resolve_entry(
+def resolve_entry(
     data: bytes,
     arch: str,
     version: Optional[str],
@@ -123,7 +124,11 @@ def _resolve_entry(
     except Exception as exc:
         detail = f"struct-locator error: {exc}"
 
-    elf = ELFFile(io.BytesIO(data))
+    try:
+        elf = ELFFile(io.BytesIO(data))
+        list(elf.iter_segments())
+    except (ELFError, ValueError, KeyError) as exc:
+        raise LocateFailed(f"damaged or unsupported libflutter.so ({arch}): {exc}") from exc
     if hit is not None:
         # Thumb entries carry the LSB set in the vtable pointer; the actual
         # instruction address is even.
@@ -159,7 +164,7 @@ def find_entry(
     signatures: dict[str, dict[str, SignatureEntry]],
 ) -> tuple[str, int, Optional[str]]:
     """Return (strategy, file_off, detail) for the verify-chain function entry."""
-    _strategy, _vaddr, off, detail = _resolve_entry(data, arch, version, signatures)
+    _strategy, _vaddr, off, detail = resolve_entry(data, arch, version, signatures)
     return _strategy, off, detail
 
 
@@ -175,7 +180,7 @@ def entry_vaddr(
     offset would point at the wrong instruction in ELFs where p_vaddr and
     p_offset diverge (16KB page alignment on Android 15+).
     """
-    _strategy, va, _off, detail = _resolve_entry(data, arch, version, signatures)
+    _strategy, va, _off, detail = resolve_entry(data, arch, version, signatures)
     return _strategy, va, detail
 
 
@@ -187,7 +192,7 @@ def patch_so_bytes(
 ) -> tuple[bytes, PatchResult]:
     """Apply the return-true stub to the verify-chain entry; returns (new, info)."""
     stub = stub_for(arch)
-    strategy, va, off, detail = _resolve_entry(data, arch, version, signatures)
+    strategy, va, off, detail = resolve_entry(data, arch, version, signatures)
 
     if off + len(stub) > len(data):
         raise LocateFailed("match sits at end of file — refusing to patch")

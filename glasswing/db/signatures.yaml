@@ -14,21 +14,27 @@ signatures:
 - version: 3.50.x
   dart: 3.14.x
   arch: arm64-v8a
-  pattern: 3f 23 03 d5 ff c3 01 d1 fd 7b 01 a9 ?? ?? ?? ??
-  offset: 7293224
-  source: gen-sig (entry=0x6f4928, by=string-anchors)
+  pattern: 3f 23 03 d5 ff c3 01 d1 fd 7b 01 a9 ?? ?? ?? ?? 08 c0 46 39 08 01 00 34
+  offset: 7293064
+  source: 3.50.4 engine, gen-sig (entry=0x6f4888, by=string-anchors)
+- version: 3.44.9
+  dart: 3.12.x
+  arch: armeabi-v7a
+  pattern: 2d e9 f0 4f 85 b0 06 46 50 20 10 70 d6 f8 90 40
+  offset: 5507296
+  source: 3.44.9 engine, gen-sig (entry=0x5408e0, by=string-anchors)
 - version: 3.47.x
   dart: 3.13.x
   arch: armeabi-v7a
-  pattern: b0 b5 a8 b0 05 46 1d f0 e1 fb a9 68 04 46 f9 b1
-  offset: 3262284
-  source: gen-sig (entry=0x31c74c, by=position)
+  pattern: 2d e9 f0 4f 85 b0 06 46 90 f8 54 01 20 b1 00 24
+  offset: 5669444
+  source: 3.47.9 engine, gen-sig (entry=0x568244, by=string-anchors)
 - version: 3.50.x
   dart: 3.14.x
   arch: armeabi-v7a
-  pattern: b0 b5 a8 b0 05 46 1d f0 81 fe a9 68 04 46 f9 b1
-  offset: 3056240
-  source: gen-sig (entry=0x2ea270, by=position)
+  pattern: 2d e9 f0 4f 85 b0 06 46 90 f8 54 01 20 b1 00 24
+  offset: 5474628
+  source: 3.50.4 engine, gen-sig (entry=0x538944, by=string-anchors)
 - version: 3.44.9
   dart: 3.12.x
   arch: x86_64

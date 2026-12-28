@@ -216,6 +216,8 @@ def find_by_signature(
 
     With a version, only entries for that engine are tried (strict: another
     engine's pattern is never applied); without one, all entries are tried.
+    A pattern that hits several places counts only if one of them is the
+    recorded offset: guessing could patch an unrelated function.
 
     Returns (file_offset, matched_version) or (None, None)."""
     search_order = list(signatures.get(arch, {}).values())
@@ -226,5 +228,6 @@ def find_by_signature(
         if matches:
             if sig.offset is not None and sig.offset in matches:
                 return sig.offset, sig.version
-            return matches[0], sig.version
+            if len(matches) == 1:
+                return matches[0], sig.version
     return None, None
