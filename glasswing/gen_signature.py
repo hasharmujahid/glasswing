@@ -20,8 +20,10 @@ from elftools.elf.elffile import ELFFile
 from rich.console import Console
 
 from . import locate
-from .detectors import scan_path
-from .scanner import SignatureEntry, extract_dart_version
+from .detectors import elf_abi, scan_path
+from .scanner import SignatureEntry, extract_dart_version, match_pattern
+
+MAX_PATTERN = 128   # bytes
 
 
 def _wildcard_bytes(data: bytes, off: int, length: int, arch: str) -> str:
@@ -31,11 +33,8 @@ def _wildcard_bytes(data: bytes, off: int, length: int, arch: str) -> str:
         # word-wise: each 4 bytes is one instruction
         for wi in range(off, off + length, 4):
             word = int.from_bytes(data[wi:wi + 4], "little")
-            hi = word & 0xFE000000
-            volatile = (hi == 0x94000000 or      # BL rel32
-                        hi == 0x14000000 or      # B rel32
-                        hi == 0x10000000 or      # ADR
-                        (word & 0x9F000000) == 0x90000000)  # ADRP
+            volatile = ((word & 0xFC000000) in (0x94000000, 0x14000000) or  # BL, B (±)
+                        (word & 0x1F000000) == 0x10000000)  # ADR, ADRP
             if volatile:
                 tokens += ["??", "??", "??", "??"]
             else:
@@ -65,6 +64,18 @@ def _wildcard_bytes(data: bytes, off: int, length: int, arch: str) -> str:
     return " ".join(tokens)
 
 
+def _unique_pattern(blob: bytes, off: int, length: int, arch: str) -> Optional[str]:
+    """Shortest pattern (from `length` bytes up) that matches only at `off`.
+
+    A plain function prologue occurs many times in an engine; a signature made
+    of nothing else would point at the wrong function."""
+    for size in range(length, MAX_PATTERN + 1, 8):
+        pattern = _wildcard_bytes(blob, off, size, arch)
+        if match_pattern(blob, pattern, max_matches=2) == [off]:
+            return pattern
+    return None
+
+
 def _blobs_by_abi(path: str, arch: Optional[str]) -> dict[str, bytes]:
     """libflutter.so blobs to process: {abi: bytes}, honoring an --arch pin."""
     res = scan_path(path)
@@ -83,12 +94,12 @@ def _blobs_by_abi(path: str, arch: Optional[str]) -> dict[str, bytes]:
         with zipfile.ZipFile(path) as zf:
             return {abi: zf.read(res.libflutter[abi].name) for abi in abis}
     # bare libflutter.so
-    if not arch:
-        raise RuntimeError(
-            "cannot infer the ABI of a bare libflutter.so — pass --arch explicitly "
-            "(e.g. --arch arm64-v8a)")
     with open(path, "rb") as fh:
-        return {arch: fh.read()}
+        data = fh.read()
+    abi = arch or elf_abi(data)
+    if abi == "unknown":
+        raise RuntimeError("unsupported CPU architecture — not an Android libflutter.so?")
+    return {abi: data}
 
 
 def _va_to_file_off(elf: ELFFile, va: int) -> Optional[int]:
@@ -133,7 +144,10 @@ def generate_signature(
         if entry_off is None:
             console.print(f"[red]{abi}: VA mapping failed[/red]")
             continue
-        pattern = _wildcard_bytes(blob, entry_off, length, abi)
+        pattern = _unique_pattern(blob, entry_off, length, abi)
+        if pattern is None:
+            console.print(f"[red]{abi}: no unique byte pattern at the function entry[/red]")
+            continue
         entries.append(SignatureEntry(
             version=version or "UNKNOWN",
             arch=abi,

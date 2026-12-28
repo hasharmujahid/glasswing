@@ -38,19 +38,24 @@ class TargetVerdict:
 
 
 def classify_apk(apk_path: str) -> TargetVerdict:
-    """Inspect an APK and decide if glasswing is the right tool for it.
+    """Inspect a single APK; see classify_apks."""
+    return classify_apks([apk_path])
+
+
+def classify_apks(apk_paths: list[str]) -> TargetVerdict:
+    """Inspect an app (one or more APKs) and decide if glasswing fits it.
 
     Rule: glasswing targets Flutter/BoringSSL pinning ONLY. If the app
     primarily uses separate native TLS stacks (ANet/SLIGHT_SSL, Cronet, XQUIC,
     shared libopenssl, ...), the APK is not a valid glasswing target and
     the user should not expect the patch to intercept that traffic."""
-    with zipfile.ZipFile(apk_path) as zf:
-        names = zf.namelist()
-        flutter = [n for n in names if n.startswith("lib/") and n.endswith("libflutter.so")]
-        found = []
-        for marker, why in NON_FLUTTER_TLS_LIBS.items():
-            if any(marker in n for n in names):
-                found.append(why)
+    names: list[str] = []
+    for path in apk_paths:
+        with zipfile.ZipFile(path) as zf:
+            names += zf.namelist()
+    flutter = [n for n in names if n.startswith("lib/") and n.endswith("libflutter.so")]
+    found = [why for marker, why in NON_FLUTTER_TLS_LIBS.items()
+             if any(marker in n for n in names)]
 
     verdict = TargetVerdict(
         is_flutter_target=False,

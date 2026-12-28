@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "glasswing"
 description = "Bypass Flutter's BoringSSL certificate pinning for authorized penetration testing (Frida runtime hooks + static libflutter.so patching, Android)."
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "glasswing contributors" }]
 keywords = [
   "flutter",
@@ -22,7 +23,6 @@ classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Console",
   "Intended Audience :: Information Technology",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX",
   "Programming Language :: Python :: 3",
   "Topic :: Security",
@@ -35,7 +35,6 @@ dependencies = [
   "rich>=13.0.0",
   "PyYAML>=6.0",
   "pyelftools>=0.29",
-  "capstone>=5.0",
   "lief>=0.13",
   "androguard>=3.3.5",
   "loguru>=0.7",

@@ -90,6 +90,15 @@ jobs:
                       hit = locate_verify_chain(blob, abi)
                       assert hit, f"locator failed for {abi} on latest engine"
                       print(f"{abi}: entry=0x{hit.entry_vaddr:x} by={hit.validated_by}")
+                      # a shipped signature must never disagree with the locator
+                      import os, glasswing
+                      from glasswing import scanner
+                      from glasswing.so_patch import resolve_entry
+                      db = os.path.join(os.path.dirname(glasswing.__file__), "db", "signatures.yaml")
+                      sig_off, sig_ver = scanner.find_by_signature(
+                          blob, abi, scanner.extract_dart_version(blob), scanner.load_signatures(db))
+                      off = resolve_entry(blob, abi, None, {})[2]
+                      assert sig_off in (None, off), f"signature {sig_ver} points elsewhere"
                       patched, info = patch_so_bytes(blob, abi, None, {})
                       assert patched[:info.file_off + info.stub_size] != blob[:info.file_off + info.stub_size]
                       stub = stub_for(abi)

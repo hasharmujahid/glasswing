@@ -93,6 +93,14 @@ def _sniff(path: str) -> str:
     return "unknown"
 
 
+_ELF_MACHINE_ABI = {183: "arm64-v8a", 40: "armeabi-v7a", 62: "x86_64", 3: "x86"}
+
+
+def elf_abi(data: bytes) -> str:
+    """Android ABI of an ELF file, from its e_machine field."""
+    return _ELF_MACHINE_ABI.get(int.from_bytes(data[18:20], "little"), "unknown")
+
+
 def _so_info_from_zip(zf: zipfile.ZipFile, entry: str) -> SoInfo:
     zi = zf.getinfo(entry)
     abi = entry.split("/")[1] if entry.startswith("lib/") else "?"
@@ -135,10 +143,12 @@ def scan_path(path: str) -> ScanResult:
         with open(path, "rb") as fh:
             data = fh.read()
         res = ScanResult(path=path, is_apk=False, archs=[])
-        info = SoInfo(abi=os.path.basename(os.path.dirname(path)) or "unknown",
+        info = SoInfo(abi=elf_abi(data),
                       name=os.path.basename(path),
                       size=len(data))
-        res.libflutter = {info.abi: info} if os.path.basename(path) == FLUTTER_LIB_NAME else {}
+        # accept renamed copies such as libflutter-3.50.so
+        is_engine = os.path.basename(path).startswith("libflutter")
+        res.libflutter = {info.abi: info} if is_engine else {}
         res.snapshot_hashes = _extract_snapshot_hashes(data) if res.libflutter else []
         return res
 

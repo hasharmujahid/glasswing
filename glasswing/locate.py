@@ -11,7 +11,7 @@ How it works (version-independent):
     verification runs through `ssl_crypto_x509_session_verify_cert_chain`.
   * The binary is stripped; function names are not present as strings in
     recent engines (verified empirically).
-  * `session_verify_cert_chain` is a member (index 9) of the
+  * `session_verify_cert_chain` is a member of the
     `SSL_X509_METHOD ssl_crypto_x509_method` vtable: consecutive function
     pointers in .data.rel.ro, one RELATIVE dynamic relocation per slot.
   * So: collect RELATIVE relocations, find dense runs of consecutive slots
@@ -20,13 +20,13 @@ How it works (version-independent):
     "ssl_server" (the ternary that appears only inside this function).
 
 Validation per engine version is documented in db/signatures.yaml once the
-byte-level signature has been extracted (gen-sig), which serves as the fast
-path and covers archs where heuristic checks can't be run yet.
+byte-level signature has been extracted (gen-sig), which serves as the fallback.
 """
 
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -41,9 +41,6 @@ _ARCH = {
 }
 
 ANCHOR_STRINGS = (b"ssl_client\x00", b"ssl_server\x00")
-
-METHOD_VTABLE_MEMBERS = 18   # boringssl master ssl_x509.cc (informational)
-TARGET_VTABLE_INDEX = 9      # session_verify_cert_chain member index
 
 
 @dataclass
@@ -68,7 +65,7 @@ class VerifyChainHit:
     entry_vaddr: int
     slot_va: int
     vtable_slots: list[int] = field(default_factory=list)
-    validated_by: str = "string-anchors"   # or "position" (vtable index 9)
+    validated_by: str = "string-anchors"
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +274,8 @@ def _validate_entry(
     hi = _va_to_off(elf, entry_end)
     if lo is None or hi is None or hi <= lo:
         return 0
+    if arch == "armeabi-v7a" and entry_va & 1:
+        return _thumb_anchor_count(data, elf, entry_va, lo, hi)
     refs = _anchor_xrefs(data, elf, arch)  # memoized: {anchor_off: {insn_off, ...}}
     hit_anchors = set()
     for anchor, insns in refs.items():
@@ -285,6 +284,53 @@ def _validate_entry(
                 hit_anchors.add(anchor)
                 break
     return len(hit_anchors)
+
+
+# REX.W-style prefix, LEA opcode, ModRM mod=00 rm=101 (rip-relative)
+_RIP_LEA_RE = re.compile(rb"(?=[\x40-\x4f]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d])")
+
+
+def _thumb_anchor_count(data: bytes, elf: ELFFile, entry_va: int, lo: int, hi: int) -> int:
+    """Distinct anchor strings a Thumb function body references.
+
+    Position-independent Thumb code loads a pc-relative distance from the
+    literal pool (or via movw/movt) and adds pc, so the string's address never
+    appears as a plain word. Follow those register values through the body."""
+    wanted = {}
+    for text in ANCHOR_STRINGS:
+        off = data.find(text)
+        if off >= 0:
+            wanted[_off_to_va(elf, off)] = off
+    base = entry_va & ~1
+    lo &= ~1
+    regs: dict[int, int] = {}
+    seen = set()
+    i = lo
+    while i + 4 <= hi:
+        op = int.from_bytes(data[i:i + 2], "little")
+        pc = base + (i - lo) + 4
+        if op & 0xF800 == 0x4800:                           # LDR rt, [pc, #imm8*4]
+            pool = lo + ((pc & ~3) + (op & 0xFF) * 4 - base)
+            regs[(op >> 8) & 7] = int.from_bytes(data[pool:pool + 4], "little")
+        elif op & 0xFF78 == 0x4478:                         # ADD rd, pc
+            rd = (op & 7) | ((op >> 4) & 8)
+            if rd in regs:
+                target = (regs.pop(rd) + pc) & 0xFFFFFFFF
+                if target in wanted:
+                    seen.add(target)
+        elif op & 0xF800 in (0xE800, 0xF000, 0xF800):       # 32-bit instruction
+            op2 = int.from_bytes(data[i + 2:i + 4], "little")
+            if op & 0xFF7F == 0xF85F:                       # LDR.W rt, [pc, #±imm12]
+                delta = (op2 & 0xFFF) if op & 0x80 else -(op2 & 0xFFF)
+                pool = lo + ((pc & ~3) + delta - base)
+                regs[op2 >> 12] = int.from_bytes(data[pool:pool + 4], "little")
+            elif op & 0xFB70 == 0xF240:                     # MOVW / MOVT
+                imm = ((op & 0xF) << 12 | (op & 0x400) << 1 | (op2 & 0x7000) >> 4 | op2 & 0xFF)
+                rd = (op2 >> 8) & 0xF
+                regs[rd] = (regs.get(rd, 0) & 0xFFFF) | imm << 16 if op & 0x80 else imm
+            i += 2
+        i += 2
+    return len(seen)
 
 
 # Memo for _anchor_xrefs: (id(data), arch) -> (data, elf, refs).
@@ -299,7 +345,8 @@ def _anchor_xrefs(data: bytes, elf: ELFFile, arch: str) -> dict[int, set]:
     referencing it. Computed once per (data, arch); references are:
       x86_64/x86 : any rip-relative LEA (REX? 8D mod=00 rm=101)
       arm64-v8a  : ADRP+ADD pair materializing the anchor VA
-      armeabi-v7a: 4-byte literal words equal to the anchor VA
+      armeabi-v7a: 4-byte literal words equal to the anchor VA (ARM-mode code;
+                   Thumb bodies are handled by _thumb_anchor_count)
     """
     key = (id(data), arch)
     cached = _XREF_MEMO.get(key)
@@ -314,21 +361,20 @@ def _anchor_xrefs(data: bytes, elf: ELFFile, arch: str) -> dict[int, set]:
         return refs
 
     if arch in ("x86_64", "x86"):
-        for i in range(len(data) - 7):
-            b0 = data[i]
-            if not (0x40 <= b0 <= 0x4F):
-                continue
-            if data[i + 1] != 0x8D:
-                continue
-            if (data[i + 2] & 0xC7) != 0x05:
-                continue
+        loads = [(int(seg["p_vaddr"]), int(seg["p_offset"]), int(seg["p_filesz"]))
+                 for seg in elf.iter_segments() if seg["p_type"] == "PT_LOAD"]
+        wanted = {_off_to_va(elf, a): a for a in anchors}
+        for m in _RIP_LEA_RE.finditer(data):
+            i = m.start()
+            if i + 7 > len(data):
+                break
             disp = int.from_bytes(data[i + 3:i + 7], "little", signed=True)
-            va = _off_to_va(elf, i)
-            if va is None:
-                continue
-            toff = _va_to_off(elf, va + 7 + disp)
-            if toff in refs:
-                refs[toff].add(i)
+            for va, off, size in loads:
+                if off <= i < off + size:
+                    hit = wanted.get(va + (i - off) + 7 + disp)
+                    if hit is not None:
+                        refs[hit].add(i)
+                    break
     elif arch == "arm64-v8a":
         import array as _array
         words = None
@@ -415,7 +461,7 @@ def locate_verify_chain(data: bytes, arch: str) -> Optional[VerifyChainHit]:
     runs = _dense_runs(relocs, meta["slot"], text_va, text_va + text_size,
                        min_members=12, max_span=0x4000)
 
-    # 1st choice: anchor-validated addend, window bounded by the next member
+    # anchor-validated addend, window bounded by the next member
     MAX_FUNC = 0x2000
     for run in runs:
         addends = [s.addend_va for s in run.slots]
@@ -430,14 +476,6 @@ def locate_verify_chain(data: bytes, arch: str) -> Optional[VerifyChainHit]:
                     validated_by="string-anchors",
                 )
 
-    # 2nd choice: positional — 18+ member runs take slot index 9
-    for run in runs:
-        if len(run.slots) >= METHOD_VTABLE_MEMBERS:
-            hit = run.slots[TARGET_VTABLE_INDEX]
-            return VerifyChainHit(
-                arch=arch, entry_vaddr=hit.addend_va, slot_va=hit.slot_va,
-                vtable_slots=[s.addend_va for s in run.slots],
-                validated_by="position",
-            )
-
+    # No guess by table position: checked against nine official engines, that
+    # rule never pointed at this function. Refusing beats patching another one.
     return None
