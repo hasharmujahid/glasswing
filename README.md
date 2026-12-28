@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/hasharmujahid/glasswing/actions/workflows/ci.yml/badge.svg)](https://github.com/hasharmujahid/glasswing/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Flutter](https://img.shields.io/badge/Flutter-3.44+-42A5F5.svg?logo=flutter)](https://flutter.dev)
+[![Flutter](https://img.shields.io/badge/Flutter-3.32%20to%203.50-42A5F5.svg?logo=flutter)](https://flutter.dev)
 [![Android](https://img.shields.io/badge/Android-8.0+-3DDC84.svg?logo=android)](https://www.android.com)
 [![Python](https://img.shields.io/badge/Python-3.9+-3776AB.svg?logo=python)](https://python.org)
 
@@ -61,9 +61,50 @@ Engine versions change constantly, so Glasswing doesn't hardcode offsets. `sessi
 2. Filters runs whose addend sequence is monotonically increasing with ≤2 outliers (translation-unit link order)
 3. Validates the candidate whose function body references **both** `"ssl_client"` and `"ssl_server"` — the compiled `ssl->server ? "ssl_client" : "ssl_server"` ternary that lives only inside this function
 
-Checked against the official Flutter **3.44.9**, **3.47.9** and **3.50.4** engines (x86_64, arm64-v8a, armeabi-v7a), plus real third-party apps from F-Droid. If the search fails, byte signatures from `db/signatures.yaml` are the fallback; `gen-sig` produces entries for new engines in one command. If neither gives a clear answer, Glasswing refuses instead of guessing.
+Checked against nine official Flutter releases from 3.32 to the 3.52 beta (see [Supported Flutter engines](#supported-flutter-engines)), plus real third-party apps from F-Droid. If the search fails, byte signatures from `db/signatures.yaml` are the fallback; `gen-sig` produces entries for new engines in one command. If neither gives a clear answer, Glasswing refuses instead of guessing.
 
 > **32-bit ARM (`armeabi-v7a`):** versions before 0.4.0 patched the wrong function on this ABI, so pinning stayed active. Re-patch any `armeabi-v7a` build made with an older version.
+
+## Supported Flutter engines
+
+Newest stable release tested: **Flutter 3.50.4** (Dart 3.14.4). The current 3.52 beta works too.
+
+| Flutter | Dart | arm64-v8a | armeabi-v7a | x86_64 |
+|---|---|---|---|---|
+| 3.52.0-0.2.pre (beta) | 3.15.0 | ✅ | ✅ | ✅ |
+| 3.51.0-0.3.pre (beta) | 3.15.0 | ✅ | ✅ | ✅ |
+| **3.50.4 (stable)** | 3.14.4 | ✅ | ✅ | ✅ |
+| 3.47.9 | 3.13.7 | ✅ | ✅ | ☑️ |
+| 3.44.9 | 3.12.2 | ✅ | ✅ | ☑️ |
+| 3.41.9 | 3.11.5 | ✅ | ✅ | ✅ |
+| 3.38.10 | 3.10.9 | ✅ | ✅ | ✅ |
+| 3.35.7 | 3.9.2 | ✅ | ✅ | ☑️ |
+| 3.32.8 | 3.8.1 | ✅ | ✅ | ☑️ |
+
+✅ The function Glasswing finds in the official engine is
+`ssl_crypto_x509_session_verify_cert_chain`, confirmed by the engine's own debug symbols.
+☑️ Found through the same string check, but that engine build ships without symbols to confirm it.
+
+This table covers finding the function in the official release engines. Tests on running apps are
+listed under [Verified results](#verified-results). Older versions, and apps with a custom-built
+engine, may work: `glasswing inspect app.apk` tells you without changing anything.
+
+## What's new in 0.4.0
+
+- **32-bit ARM fixed.** Earlier versions patched the wrong function on `armeabi-v7a`.
+- **Split APKs.** `patch`, `inspect` and `hook` work with apps installed from Google Play, from
+  files or straight from the device. `glasswing pull` copies an installed app.
+- **Traffic routing.** `hook --proxy` sends the app's `dart:io` connections to a normal Burp or
+  mitmproxy listener.
+- **More reliable hooking.** The agent patches as soon as `libflutter.so` loads, checks the original
+  bytes first, and reports success only once the patch is confirmed.
+- **`hook --trace`** shows each bypassed certificate check, **`glasswing doctor`** checks your
+  setup, and **`patch --report`** writes a JSON record for your documentation.
+- **Signing with your own keystore works**, and native libraries are aligned for devices with
+  16 KB memory pages.
+
+Changed behaviour: `hook --proxy` used to set the device-wide proxy. That is now
+`hook --system-proxy`, and the previous value is restored on exit.
 
 ## Install
 
@@ -194,7 +235,7 @@ Every claim below was reproduced on Android emulators against a hostile HTTPS se
 | pinnedprobe | 3.47.7 | Frida runtime hook | `HTTP 200` ✅ |
 | pinnedprobe | 3.47.7 | static patch on **rootless production build** | `HTTP 200` ✅ |
 | Production app A (F-Droid, real app) | 3.47.5 | static patch | Dart HTTP client intercepted ✅ |
-| Flutter engine artifacts | 3.44.9, 3.47.9 & 3.50.4 | offline locate + patch roundtrip | all 3 ABIs ✅ (armeabi-v7a not yet confirmed on a device) |
+| Flutter engine artifacts | 3.32.8 to 3.52 beta | offline: function located (patch roundtrip on 3.44.9, 3.47.9, 3.50.4) | all 3 ABIs ✅ (armeabi-v7a not yet confirmed on a device) |
 | Two production apps (F-Droid) | 3.4x | static patch | locator + patch verified ✅ |
 | Control (unpatched) | — | — | `CERTIFICATE_VERIFY_FAILED` ✅ |
 
